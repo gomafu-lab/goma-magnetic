@@ -58,10 +58,10 @@
   <p class="note">机に置いて静止させてください。まず送信OFFで12秒ほど基準を取り、
   次に送信ONで近づけると、揺れの振幅と「比」が上がるかで判定できます。</p>
   <details>
-    <summary>Android Chrome で生 Magnetometer API を有効にする方法</summary>
+    <summary>Magnetometer API（生 3軸 μT）についての補足</summary>
     <p class="note">通常の方位角 <code>alpha</code> は 0.1° 刻みかつジャイロ融合で磁気の揺れが強く平滑化されます。
-    Android Chrome のアドレスバーで <code>chrome://flags/#enable-experimental-web-platform-features</code> を開き、
-    <strong>Enabled</strong> にしてブラウザを再起動（Relaunch）すると、生の磁気センサー（3軸 μT・最大 10 Hz）が使えるようになります（0.5〜2 Hz 推奨）。</p>
+    なお現行のスマホブラウザ（Chrome 138+ / Brave / Safari / Firefox）ではフィンガープリント対策により、
+    生 Magnetometer API は未実装または接続制限（<code>NotReadableError</code>）がかかる環境が大半です。</p>
   </details>
 </section>
 
