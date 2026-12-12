@@ -30,7 +30,7 @@
    - **直接 sine / square**：従来の超低周波直接出力（スマホ内蔵HPFで減衰しやすい）
 3. 送信側を最大音量でONにし、スピーカーや背面を受信側に密着させ、向き・位置をずらしながら「比」が3倍を超えるか確認する
 
-> **ヒント（Android Chrome）**: 方位角 `alpha` はジャイロとのセンサーフュージョンで磁気の揺れが強く平滑化されます。アドレスバーで `chrome://flags/#enable-generic-sensor-extra-classes` を **Enabled** にして再起動すると、生の **Magnetometer API（3軸 μT）** が使えて感度が大きく向上する場合があります。
+> **ヒント（Android Chrome）**: 方位角 `alpha` は 0.1° 刻みかつジャイロとのセンサーフュージョンで磁気の揺れが強く平滑化されます。アドレスバーで `chrome://flags/#enable-experimental-web-platform-features` を **Enabled** にして再起動（Relaunch）すると、生の **Magnetometer API（3軸 μT・最大 10 Hz）** が使えて感度が大きく向上します（0.5〜2 Hz 推奨）。
 
 ## 検証メモ（2026-12-12）
 

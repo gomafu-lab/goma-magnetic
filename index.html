@@ -59,9 +59,9 @@
   次に送信ONで近づけると、揺れの振幅と「比」が上がるかで判定できます。</p>
   <details>
     <summary>Android Chrome で生 Magnetometer API を有効にする方法</summary>
-    <p class="note">通常の方位角 <code>alpha</code> はジャイロとのセンサーフュージョンで磁気の揺れが強く平滑化されます。
-    Android Chrome のアドレスバーで <code>chrome://flags/#enable-generic-sensor-extra-classes</code> を開き、
-    <strong>Enabled</strong> にしてブラウザを再起動すると、生の磁気センサー（3軸 μT）が使える場合があります。</p>
+    <p class="note">通常の方位角 <code>alpha</code> は 0.1° 刻みかつジャイロ融合で磁気の揺れが強く平滑化されます。
+    Android Chrome のアドレスバーで <code>chrome://flags/#enable-experimental-web-platform-features</code> を開き、
+    <strong>Enabled</strong> にしてブラウザを再起動（Relaunch）すると、生の磁気センサー（3軸 μT・最大 10 Hz）が使えるようになります（0.5〜2 Hz 推奨）。</p>
   </details>
 </section>
 
