@@ -281,6 +281,7 @@ let orientSource = null; // "absolute" | "webkitCompass" | "absolute-fallback" |
 let lastAngle = null;
 let angleUnwrapped = 0;
 let unit = "";
+let magStatus = "";
 
 function drawRx() {
   chips(document.getElementById("rxFreq"), FREQS, () => rxFreq, v => { rxFreq = v; }, v => v + " Hz");
@@ -422,6 +423,7 @@ rxBtn.onclick = async () => {
 
   rxRunning = true;
   rxKind = null;
+  magStatus = "";
   resetSamples();
   rxValue.textContent = "--";
   rxSub.textContent = "";
@@ -431,10 +433,18 @@ rxBtn.onclick = async () => {
   rxBtn.classList.add("off");
   try { rxWakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
 
+  let permNote = "";
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const p = await navigator.permissions.query({ name: "magnetometer" });
+      permNote = " [権限:" + p.state + "]";
+    } catch (e) {}
+  }
+
   if ("Magnetometer" in window) {
     try {
       let gotReading = false;
-      sensor = new Magnetometer({ frequency: 60 });
+      sensor = new Magnetometer({ frequency: 10 });
       sensor.addEventListener("reading", () => {
         if (!rxRunning) return;
         if (!gotReading) {
@@ -442,22 +452,35 @@ rxBtn.onclick = async () => {
           clearTimeout(fallbackTimer);
           rxKind = "mag";
           unit = "μT";
+          magStatus = "動作中" + permNote;
           rxMode.textContent = "Magnetometer API（3軸 生データ）で受信中";
         }
         pushVec3(sensor.x, sensor.y, sensor.z);
       });
       sensor.addEventListener("error", ev => {
-        if (!gotReading) startOrientation("Magnetometerエラー: " + ev.error.name);
+        if (!gotReading) {
+          const msg = ev.error ? (ev.error.name + (ev.error.message ? ": " + ev.error.message : "")) : "unknown";
+          magStatus = "エラー(" + msg + ")" + permNote;
+          startOrientation("Magnetometerエラー: " + msg);
+        }
       });
       sensor.start();
       rxMode.textContent = "Magnetometer API 起動中...";
-      // 2秒経っても reading が来ない端末は方位角へフォールバック
+      // 2.5秒経っても reading が来ない端末は方位角へフォールバック
       fallbackTimer = setTimeout(() => {
-        if (rxRunning && !gotReading) startOrientation("Magnetometer応答なし");
-      }, 2000);
+        if (rxRunning && !gotReading) {
+          magStatus = "2.5秒応答なし" + permNote;
+          startOrientation("Magnetometer応答なし");
+        }
+      }, 2500);
       return;
-    } catch (e) { /* fall through */ }
+    } catch (e) {
+      magStatus = "例外(" + e.name + ": " + e.message + ")" + permNote;
+      startOrientation("Magnetometer例外: " + e.name);
+      return;
+    }
   }
+  magStatus = "API未定義(フラグ未有効/非対応)" + permNote;
   startOrientation("Magnetometer API なし");
 };
 
@@ -582,21 +605,27 @@ function amplitudeAt(f, wdata) {
 
 function referenceNoiseFreqs(targetF, nyquist) {
   const maxF = nyquist * 0.85;
-  const minF = 0.22;
-  const guard = Math.min(0.20, targetF * 0.32);
-  const step = targetF <= 1 ? targetF * 0.5 : Math.max(0.28, targetF * 0.14);
+  const minF = 0.20;
+  // ターゲット周波数のすぐ下・すぐ上を対称に取ることで、1/f ドリフトによる誤検出を防ぐ
+  const offsets = targetF <= 0.6
+    ? [-0.25, -0.18, 0.22, 0.30, 0.72, 0.85]
+    : targetF <= 1.2
+    ? [-0.55, -0.40, -0.25, 0.25, 0.40, 0.55]
+    : [-0.30 * targetF, -0.22 * targetF, -0.14 * targetF, 0.14 * targetF, 0.22 * targetF, 0.30 * targetF];
+
+  const guard = Math.min(0.18, targetF * 0.30);
   const freqs = [];
-  for (let d = 1; d <= 16 && freqs.length < 6; d++) {
-    for (const sign of [-1, 1]) {
-      if (freqs.length >= 6) break;
-      const f = targetF + sign * d * step;
-      if (f < minF || f > maxF) continue;
-      // ターゲット周波数と 2倍・3倍高調波付近を避ける
-      if (Math.abs(f - targetF) < guard) continue;
-      if (Math.abs(f - 2 * targetF) < guard || Math.abs(f - 3 * targetF) < guard) continue;
-      if (freqs.some(x => Math.abs(x - f) < 0.15)) continue;
-      freqs.push(f);
-    }
+  for (const df of offsets) {
+    const f = targetF + df;
+    if (f < minF || f > maxF) continue;
+    if (Math.abs(f - targetF) < guard) continue;
+    if (Math.abs(f - 2 * targetF) < guard || Math.abs(f - 3 * targetF) < guard) continue;
+    freqs.push(f);
+  }
+  // 高域で上側がナイキストを超えた場合は下側を追加
+  for (let k = 4; k <= 10 && freqs.length < 6; k++) {
+    const f = targetF - k * Math.max(0.22, targetF * 0.08);
+    if (f >= minF && f <= maxF && Math.abs(f - targetF) >= guard) freqs.push(f);
   }
   return freqs;
 }
@@ -685,7 +714,7 @@ setInterval(() => {
   const isOrient = rxKind === "orient";
   const wdata = buildWindowData(samples, now, isOrient);
   if (!wdata) {
-    rxDiag.textContent = "診断情報: データ収集中...（" + samples.length + " 点）";
+    rxDiag.textContent = "診断情報: データ収集中...（" + samples.length + " 点）" + (magStatus ? " ／ Magnetometer: " + magStatus : "");
     return;
   }
 
@@ -699,16 +728,17 @@ setInterval(() => {
   const nyquistNg = !wdata.isZOH && rxFreq >= wdata.nyquist * 0.9;
   const relWarn = isOrient && orientSource === "relative";
   const rateText = wdata.isZOH
-    ? "イベント: <strong>" + wdata.eventCount12 + " 回</strong>（平均 " + wdata.eventRate.toFixed(1) + " 回/秒・変化時のみ発火を補間解析）"
+    ? "イベント: <strong>" + wdata.eventCount12 + " 回</strong>（平均 " + wdata.eventRate.toFixed(1) + " 回/秒・補間解析）"
     : "実測: <strong>" + wdata.fs.toFixed(1) + " Hz</strong>（限界 " + wdata.nyquist.toFixed(1) + " Hz・" + wdata.eventCount12 + " 点）";
 
   rxDiag.innerHTML =
     "ソース: <strong>" + srcLabel + "</strong> ／ " + rateText +
     " ／ 計測: " + Math.min(wdata.spanT, 12).toFixed(1) + " / 12秒" +
+    (isOrient && magStatus ? "<br>Magnetometer: " + magStatus : "") +
     (relWarn ? "<br><span class='warn'>⚠️ 相対角イベントのみ受信中。磁気センサーが使われていない可能性があります。</span>" : "") +
     (nyquistNg ? "<br><span class='warn'>⚠️ " + rxFreq + " Hz は実測レートのナイキスト限界付近/超過です。周波数を下げてください。</span>" : "");
 
-  const minNeedSec = Math.max(3, 3 / rxFreq);
+  const minNeedSec = Math.max(6, 4 / rxFreq);
   if (wdata.spanT < minNeedSec) {
     stats.textContent = "基準収集中...（あと " + Math.max(0, minNeedSec - wdata.spanT).toFixed(1) + " 秒）";
     verdict.textContent = "";
