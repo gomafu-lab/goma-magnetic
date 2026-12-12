@@ -296,7 +296,7 @@ function resetSamples() {
 function pushScalar(v) {
   const t = performance.now() / 1000;
   samples.push({ t, v });
-  while (samples.length && samples[0].t < t - 20) samples.shift();
+  while (samples.length > 1 && samples[1].t < t - 20) samples.shift();
   rxValue.textContent = v.toFixed(2) + " " + unit;
 }
 
@@ -304,7 +304,7 @@ function pushVec3(x, y, z) {
   const t = performance.now() / 1000;
   const mag = Math.hypot(x, y, z);
   samples.push({ t, v: mag, x, y, z });
-  while (samples.length && samples[0].t < t - 20) samples.shift();
+  while (samples.length > 1 && samples[1].t < t - 20) samples.shift();
   rxValue.textContent = mag.toFixed(2) + " " + unit;
   rxSub.textContent = "X: " + x.toFixed(2) + "  Y: " + y.toFixed(2) + "  Z: " + z.toFixed(2) + " μT";
 }
@@ -495,32 +495,79 @@ function weightedSinCosAmp(f, ts, ys, weights) {
   return Math.hypot(a, b);
 }
 
-function buildWindowData(win) {
-  const n = win.length;
+function buildWindowData(win, now, isOrient) {
+  if (!win.length) return null;
+
+  // 方位角 (Chrome の deviceorientationabsolute 等) は 0.1° 刻みかつ変化時のみ発火するため、
+  // 静止中の無イベント区間を前回値ホールド (ZOH) して 50Hz 均等グリッドで解析する
+  if (isOrient) {
+    const tStart = Math.max(win[0].t, now - 12);
+    const spanT = now - tStart;
+    if (spanT < 1.5) return null;
+
+    const fs = 50;
+    const n = Math.floor(spanT * fs) + 1;
+    if (n < 20) return null;
+
+    const ts = new Array(n);
+    const vs = new Array(n);
+    const weights = new Array(n);
+    let idx = 0;
+    let minV = Infinity, maxV = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const t = tStart + i / fs;
+      while (idx + 1 < win.length && win[idx + 1].t <= t) idx++;
+      const v = win[idx].v;
+      ts[i] = t - tStart;
+      vs[i] = v;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+      weights[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * ts[i]) / spanT) + 0.01;
+    }
+
+    const eventCount12 = win.filter(p => p.t >= tStart).length;
+    const eventRate = eventCount12 / spanT;
+    return {
+      ts, weights,
+      axes: [detrendSeries(ts, vs)],
+      spanT, fs, nyquist: fs / 2,
+      isVec3: false, isZOH: true,
+      eventCount12, eventRate,
+      flat: (maxV - minV) < 1e-6
+    };
+  }
+
+  const win12 = win.filter(p => p.t > now - 12);
+  const n = win12.length;
   if (n < 20) return null;
-  const t0 = win[0].t;
-  const spanT = win[n - 1].t - t0;
+  const t0 = win12[0].t;
+  const spanT = win12[n - 1].t - t0;
   if (spanT < 1.5) return null;
 
   const ts = new Array(n);
   const weights = new Array(n);
   for (let i = 0; i < n; i++) {
-    ts[i] = win[i].t - t0;
+    ts[i] = win12[i].t - t0;
     // Hann窓（端の0割れを防ぐため微小下限を付与）
     weights[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * ts[i]) / spanT) + 0.01;
   }
 
-  const isVec3 = win[0].x !== undefined;
+  const isVec3 = win12[0].x !== undefined;
   const axes = isVec3
     ? [
-        detrendSeries(ts, win.map(p => p.x)),
-        detrendSeries(ts, win.map(p => p.y)),
-        detrendSeries(ts, win.map(p => p.z))
+        detrendSeries(ts, win12.map(p => p.x)),
+        detrendSeries(ts, win12.map(p => p.y)),
+        detrendSeries(ts, win12.map(p => p.z))
       ]
-    : [detrendSeries(ts, win.map(p => p.v))];
+    : [detrendSeries(ts, win12.map(p => p.v))];
 
   const fs = (n - 1) / spanT;
-  return { ts, weights, axes, spanT, fs, nyquist: fs / 2, isVec3 };
+  return {
+    ts, weights, axes, spanT, fs, nyquist: fs / 2,
+    isVec3, isZOH: false,
+    eventCount12: n, eventRate: fs,
+    flat: false
+  };
 }
 
 function amplitudeAt(f, wdata) {
@@ -563,21 +610,33 @@ function median(arr) {
 /* ---------- グラフと判定 ---------- */
 const ctx = document.getElementById("graph").getContext("2d");
 
-function drawGraph(win, now) {
+function drawGraph(allSamples, now) {
   const W = 800, H = 360, mid = H / 2, pad = 24;
   ctx.clearRect(0, 0, W, H);
   ctx.strokeStyle = "#8886";
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(W, mid); ctx.stroke();
 
-  const isVec3 = win[0].x !== undefined;
+  const tLeft = now - 15;
+  const win = allSamples.filter(p => p.t >= tLeft);
+  // 15秒以前からのホールド値があれば左端に補完し、最新値も現在時刻 now まで伸ばす
+  const prev = allSamples.filter(p => p.t < tLeft).slice(-1)[0];
+  const pts = [];
+  if (prev) pts.push({ ...prev, t: tLeft });
+  pts.push(...win);
+  if (pts.length && pts[pts.length - 1].t < now) {
+    pts.push({ ...pts[pts.length - 1], t: now });
+  }
+  if (pts.length < 2) return;
+
+  const isVec3 = pts[0].x !== undefined;
   const series = isVec3
     ? [
-        { vals: win.map(p => p.x), color: "#e55", name: "X" },
-        { vals: win.map(p => p.y), color: "#2a7", name: "Y" },
-        { vals: win.map(p => p.z), color: "#38e", name: "Z" }
+        { vals: pts.map(p => p.x), color: "#e55", name: "X" },
+        { vals: pts.map(p => p.y), color: "#2a7", name: "Y" },
+        { vals: pts.map(p => p.z), color: "#38e", name: "Z" }
       ]
-    : [{ vals: win.map(p => p.v), color: "#2a7", name: "方位角" }];
+    : [{ vals: pts.map(p => p.v), color: "#2a7", name: "方位角" }];
 
   // 各系列の平均を引いて最大絶対値で安全にスケーリング（キャンバスからはみ出さない）
   let maxAbs = 0.05;
@@ -596,7 +655,7 @@ function drawGraph(win, now) {
     ctx.strokeStyle = s.color;
     ctx.lineWidth = isVec3 ? 2 : 3;
     ctx.beginPath();
-    win.forEach((p, i) => {
+    pts.forEach((p, i) => {
       const x = W * (1 - (now - p.t) / 15);
       const y = mid - s.arr[i] * scale;
       i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
@@ -618,17 +677,15 @@ function drawGraph(win, now) {
 }
 
 setInterval(() => {
-  if (!rxRunning || samples.length < 2) return;
+  if (!rxRunning || samples.length < 1) return;
   const now = performance.now() / 1000;
-  const win15 = samples.filter(p => p.t > now - 15);
-  if (win15.length < 2) return;
 
-  drawGraph(win15, now);
+  drawGraph(samples, now);
 
-  const win12 = samples.filter(p => p.t > now - 12);
-  const wdata = buildWindowData(win12);
+  const isOrient = rxKind === "orient";
+  const wdata = buildWindowData(samples, now, isOrient);
   if (!wdata) {
-    rxDiag.textContent = "診断情報: データ収集中...（" + win12.length + " 点）";
+    rxDiag.textContent = "診断情報: データ収集中...（" + samples.length + " 点）";
     return;
   }
 
@@ -639,11 +696,15 @@ setInterval(() => {
     : orientSource === "absolute-fallback" ? "deviceorientation (absolute=true)"
     : "deviceorientation (相対角・非磁気の可能性)";
 
-  const nyquistNg = rxFreq >= wdata.nyquist * 0.9;
-  const relWarn = rxKind === "orient" && orientSource === "relative";
+  const nyquistNg = !wdata.isZOH && rxFreq >= wdata.nyquist * 0.9;
+  const relWarn = isOrient && orientSource === "relative";
+  const rateText = wdata.isZOH
+    ? "イベント: <strong>" + wdata.eventCount12 + " 回</strong>（平均 " + wdata.eventRate.toFixed(1) + " 回/秒・変化時のみ発火を補間解析）"
+    : "実測: <strong>" + wdata.fs.toFixed(1) + " Hz</strong>（限界 " + wdata.nyquist.toFixed(1) + " Hz・" + wdata.eventCount12 + " 点）";
+
   rxDiag.innerHTML =
-    "ソース: <strong>" + srcLabel + "</strong> ／ 実測: <strong>" + wdata.fs.toFixed(1) + " Hz</strong>" +
-    "（限界 " + wdata.nyquist.toFixed(1) + " Hz）／ 計測: " + Math.min(wdata.spanT, 12).toFixed(1) + " / 12秒（" + win12.length + " 点）" +
+    "ソース: <strong>" + srcLabel + "</strong> ／ " + rateText +
+    " ／ 計測: " + Math.min(wdata.spanT, 12).toFixed(1) + " / 12秒" +
     (relWarn ? "<br><span class='warn'>⚠️ 相対角イベントのみ受信中。磁気センサーが使われていない可能性があります。</span>" : "") +
     (nyquistNg ? "<br><span class='warn'>⚠️ " + rxFreq + " Hz は実測レートのナイキスト限界付近/超過です。周波数を下げてください。</span>" : "");
 
@@ -657,6 +718,12 @@ setInterval(() => {
   if (nyquistNg) {
     stats.textContent = rxFreq + " Hz は実測 " + wdata.fs.toFixed(1) + " Hz では解析できません。";
     verdict.textContent = "受信・送信とも " + Math.max(0.5, Math.floor(wdata.nyquist * 0.6)) + " Hz 以下に下げてください。";
+    return;
+  }
+
+  if (wdata.flat) {
+    stats.textContent = "直近12秒で値の変化がありません（0.1° 未満で静止中）。";
+    verdict.textContent = "変化待ち：磁石や送信スマホを近づけてみてください（生 Magnetometer 有効化もおすすめ）。";
     return;
   }
 
@@ -674,6 +741,9 @@ setInterval(() => {
     } else {
       verdict.textContent = "まだはっきりしません。くっつける・位置や向きを変える・方式（AM/バイブ）や周波数を変える、を試してください。";
     }
+  } else {
+    stats.textContent = "解析データを調整中...";
+    verdict.textContent = "";
   }
 }, 250);
 </script>
